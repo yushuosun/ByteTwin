@@ -1,0 +1,127 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'none'; base-uri 'none'; form-action 'none'">
+<title>ByteTwin · 第一个不同的字节</title>
+<style>
+:root{color-scheme:light dark;--fg:#192338;--bg:#f5f7fc;--panel:#fff;--muted:#516079;--border:#bac6dc;--accent:#3d58bd;--soft:#eaf0ff} @media(prefers-color-scheme:dark){:root{--fg:#eef1ff;--bg:#121824;--panel:#1b2436;--muted:#b9c6e1;--border:#546382;--accent:#a1b3ff;--soft:#273758}}
+*{box-sizing:border-box} body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.55 system-ui,sans-serif} main{width:min(920px,100%);margin:auto;padding:clamp(16px,5vw,54px)} h1{margin:0;font-size:clamp(2rem,7vw,3.4rem);letter-spacing:-.04em}h2{font-size:1.2rem;margin:0 0 8px}p{margin:.5rem 0}header p,.muted,footer{color:var(--muted)}.eyebrow{font-weight:750;color:var(--accent);letter-spacing:.08em}.grid{display:grid;grid-template-columns:1fr 1fr;gap:14px;margin:20px 0}.pick,.report,.card{background:var(--panel);padding:16px;border:1px solid var(--border);border-radius:12px;min-width:0}.pick{border-style:dashed}.pick.over{background:var(--soft)}label{display:block;font-weight:680;margin-bottom:.6rem}input{width:100%;font:inherit}button{font:inherit;font-weight:650;margin:0 0 16px;padding:.35rem .85rem;border:1px solid var(--border);border-radius:7px;color:var(--fg);background:var(--panel);cursor:pointer}.name{overflow-wrap:anywhere}.label{font-weight:650;color:var(--accent);margin-top:.5rem}pre{font:14px/1.5 ui-monospace,monospace;white-space:pre-wrap;overflow-wrap:anywhere;margin:.35rem 0}.card{margin-top:10px}.report .grid{margin:10px 0 0}footer{margin-top:16px;font-size:.88rem}@media(max-width:570px){.grid{grid-template-columns:1fr}}
+</style>
+<main><header><div class="eyebrow">BYTETWIN / 离线文件对比</div><h1>看起来一样，哪里不同？</h1><p>选两个文件，找出第一个不同的字节。文件不会上传。</p></header>
+<div class="grid">
+<section class="pick" id="dropA"><label for="a">A · 原文件</label><input id="a" type="file"><p class="name muted" id="nameA">也可以拖进这里</p></section>
+<section class="pick" id="dropB"><label for="b">B · 对照文件</label><input id="b" type="file"><p class="name muted" id="nameB">也可以拖进这里</p></section>
+</div><button type="button" id="demo">试试内置样例</button> <button type="button" id="clear">清空</button><section id="report" class="report" aria-live="polite"><h2>等待两个文件</h2></section><footer>每份最多 8 MiB。十六进制支持任意文件；文字提示仅支持有效 UTF-8。不会尝试识别其他编码，也不提供完整逐行差异。请在可信浏览器中本地打开。</footer></main>
+<script>
+'use strict';
+const LIMIT=8*1024*1024;
+const BOM=[239,187,191],NBSP=[194,160];
+function hasAt(a,i,seq){return seq.every((v,j)=>a[i+j]===v);}
+function compare(a,b){
+  const n=Math.min(a.length,b.length);let start=0;
+  while(start<n&&a[start]===b[start])start++;
+  if(start===a.length&&start===b.length)return {same:true,start};
+  let ae=a.length,be=b.length;
+  while(ae>start&&be>start&&a[ae-1]===b[be-1]){ae--;be--;}
+  return {same:false,start,ae,be,kind:ae===start?'insert':be===start?'delete':'change'};
+}
+function* normalized(a,flags){
+  for(let i=(flags&1)&&hasAt(a,0,BOM)?3:0;i<a.length;i++){
+    if((flags&2)&&a[i]===13&&a[i+1]===10){yield 10;i++;}
+    else if((flags&4)&&hasAt(a,i,NBSP)){yield 32;i++;}
+    else yield a[i];
+  }
+}
+function equivalentUnder(a,b,flags){
+  const aa=normalized(a,flags),bb=normalized(b,flags);
+  for(;;){const x=aa.next(),y=bb.next();if(x.done||y.done)return x.done===y.done;if(x.value!==y.value)return false;}
+}
+function stats(a){
+  const bom=hasAt(a,0,BOM);let crlf=0,lf=0,cr=0,nbsp=0;
+  try{new TextDecoder('utf-8',{fatal:true}).decode(a);}catch{return {text:false};}
+  for(let i=0;i<a.length;i++){
+    const x=a[i];
+    if((x<32&&x!==9&&x!==10&&x!==13)||x===127)return {text:false};
+    if(x===13&&a[i+1]===10){crlf++;i++;}
+    else if(x===13)cr++;else if(x===10)lf++;else if(hasAt(a,i,NBSP)){nbsp++;i++;}
+  }
+  return {text:true,bom,crlf,lf,cr,nbsp};
+}
+const hx=(n)=>n.toString(16).toUpperCase().padStart(2,'0');
+function region(a,s,e){const l=Math.max(0,s-20),r=Math.min(a.length,s+28);const tok=[];
+  for(let i=l;i<r;i++)tok.push((i===s?'[':'')+hx(a[i])+(i===s?']':''));
+  if(s===a.length)tok.push('[EOF]');
+  const marked=[];
+  for(let i=l;i<r;i++){
+    if(hasAt(a,i,BOM)){marked.push(i===0?'⟦BOM⟧':'⟦U+FEFF⟧');i+=2;}
+    else if(hasAt(a,i,NBSP)){marked.push('⟦NBSP⟧');i++;}
+    else if(a[i]===13&&a[i+1]===10){marked.push('⟦CRLF⟧\n');i++;}
+    else if(a[i]===13)marked.push('⟦CR⟧\n');else if(a[i]===10)marked.push('⟦LF⟧\n');
+    else if(a[i]===9)marked.push('⟦TAB⟧');else if(a[i]===32)marked.push('␠');
+    else if(a[i]>=33&&a[i]<=126)marked.push(String.fromCharCode(a[i]));
+    else{let j=i+1;while(j<r&&(a[j]&192)===128)j++;try{const t=new TextDecoder('utf-8',{fatal:true}).decode(a.subarray(i,j));const cp=t.codePointAt(0);marked.push(/\p{C}/u.test(t)?'⟦U+'+cp.toString(16).toUpperCase()+'⟧':t);i=j-1;}catch{marked.push('⟦'+hx(a[i])+'⟧');}}
+  }
+  return {l,r,hex:tok.join(' '),marked:marked.join('')};
+}
+const byId=(id)=>document.getElementById(id), report=byId('report'),files=[null,null];let serial=0;
+function append(to,tag,value,cls){const el=document.createElement(tag);if(cls)el.className=cls;el.textContent=value;to.append(el);return el;}
+function state(title,msg){report.replaceChildren();append(report,'h2',title);if(msg)append(report,'p',msg,'muted');}
+function summarize(s){return s.text?'UTF-8 · BOM '+(s.bom?'有':'无')+' · CRLF '+s.crlf+' · LF '+s.lf+' · CR '+s.cr+' · NBSP '+s.nbsp:'二进制、含控制字符，或非 UTF-8：只显示字节。';}
+function result(a,b){
+  const d=compare(a,b), sa=stats(a), sb=stats(b);
+  if(d.same)state('逐字节完全相同',a.length+' 字节');
+  else{
+    state('第一个不同的字节：'+d.start+'（0x'+d.start.toString(16).toUpperCase()+'）','偏移从 0 开始。');
+    const note=d.kind==='insert'?'去掉共同前后缀后，B 比 A 多一段：'+(d.be-d.start)+' 字节。':d.kind==='delete'?'去掉共同前后缀后，B 比 A 少一段：'+(d.ae-d.start)+' 字节。':'去掉共同前后缀后，不同区间长度：A '+(d.ae-d.start)+' 字节、B '+(d.be-d.start)+' 字节（可含多处变化）。';
+    append(report,'p',note+' 重复字节可能使实际编辑位置不唯一。');
+    if(sa.text&&sb.text){
+      const rules=[[1,'仅忽略开头 BOM'],[2,'仅将 CRLF 视为 LF'],[4,'仅将 NBSP 视为普通空格'],[7,'同时应用以上三条']];
+      const panel=append(report,'div','','card');
+      append(panel,'h2','试算：这条规则能解释全部差别吗？');
+      for(const [flags,label] of rules)append(panel,'p',label+'：'+(equivalentUnder(a,b,flags)?'两份完整字节流一致':'仍有差异'));
+      append(panel,'p','只在内存中逐字节试算，不修改文件，也不表示你的应用会接受这种变化。','muted');
+    }
+  }
+  const g=append(report,'div','','grid');
+  for(const [name,bytes,stat] of [['A',a,sa],['B',b,sb]]){
+    const c=append(g,'div','','card');append(c,'h2',name+' · '+bytes.length+' 字节');append(c,'p',summarize(stat),'muted');
+    if(!d.same){const w=region(bytes,d.start);append(c,'p','十六进制 · 从偏移 '+w.l+' 开始','label');append(c,'pre',w.hex);
+      if(stat.text){append(c,'p','附近文字 · 隐形字符已标出','label');append(c,'pre',w.marked||'（空）');}}
+  }
+}
+async function update(){
+  const rev=++serial;
+  if(files.some(f=>!f)){state('等待两个文件');return;}
+  if(files.some(f=>f.size>LIMIT)){state('文件超出 8 MiB 限制','请改选两个较小文件。');return;}
+  state('正在本地读取…');
+  try{const a=await Promise.all(files.map(f=>f.arrayBuffer()));
+    if(rev!==serial)return;result(...a.map(v=>new Uint8Array(v)));}
+  catch{if(rev===serial)state('读取失败','请重新选择文件。');}
+}
+function pick(i,f){files[i]=f??null;byId(i?'nameB':'nameA').textContent=f?f.name+' · '+f.size+' 字节':'也可以拖进这里';update();}
+for(const [i,id,drop] of [[0,'a','dropA'],[1,'b','dropB']]){
+  const input=byId(id), zone=byId(drop);
+  input.addEventListener('change',()=>pick(i,input.files[0]));
+  zone.addEventListener('dragover',e=>{e.preventDefault();zone.classList.add('over');});
+  zone.addEventListener('dragleave',()=>zone.classList.remove('over'));
+  zone.addEventListener('drop',e=>{e.preventDefault();zone.classList.remove('over');if(e.dataTransfer.files.length!==1){serial++;state('每个框只接收一个文件','请把两个文件分别拖到 A 和 B。');return;}input.value='';pick(i,e.dataTransfer.files[0]);});
+}
+const pairInput=document.createElement('input');
+pairInput.type='file'; pairInput.multiple=true; pairInput.hidden=true;
+const pairButton=document.createElement('button');
+pairButton.type='button'; pairButton.textContent='一次选两个文件';
+byId('demo').before(pairInput,pairButton);
+pairButton.addEventListener('click',()=>{pairInput.value='';pairInput.click();});
+function pickPair(items){
+ if(items.length!==2){state('请正好选择两个文件');return false;}
+ byId('a').value='';byId('b').value='';
+ pick(0,items[0]);pick(1,items[1]);return true;
+}
+pairInput.addEventListener('change',()=>pickPair(pairInput.files));
+byId('demo').addEventListener('click',()=>{
+ const encoder=new TextEncoder();
+ byId('a').value='';byId('b').value='';
+ pick(0,new File([encoder.encode('Tea 2\nPrice 10\n')],'demo-a.txt'));
+ pick(1,new File([encoder.encode('\uFEFFTea\u00A02\r\nPrice 10\r\n')],'demo-b.txt'));
+});
+byId('clear').addEventListener('click',()=>{for(const [i,id] of [[0,'a'],[1,'b']]){byId(id).value='';pick(i,null);}});
+</script></html>
